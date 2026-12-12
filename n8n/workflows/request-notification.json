@@ -1,0 +1,91 @@
+{
+    "name": "LendLoop - Request Notification",
+    "nodes": [
+        {
+            "parameters": {
+                "httpMethod": "POST",
+                "path": "lendloop-request-event",
+                "responseMode": "responseNode",
+                "options": {}
+            },
+            "id": "req-webhook-1",
+            "name": "Webhook",
+            "type": "n8n-nodes-base.webhook",
+            "typeVersion": 2,
+            "position": [220, 300],
+            "webhookId": "lendloop-request-event"
+        },
+        {
+            "parameters": {
+                "jsCode": "const crypto = require('crypto');\nconst item = $input.first().json;\nconst headers = item.headers || {};\nconst timestamp = headers['x-lendloop-timestamp'] || headers['X-LendLoop-Timestamp'];\nconst signature = headers['x-lendloop-signature'] || headers['X-LendLoop-Signature'];\nconst secret = $env.N8N_WEBHOOK_SECRET;\n\nif (!secret) {\n  throw new Error('MISSING_WEBHOOK_SECRET');\n}\nif (!timestamp || !signature) {\n  throw new Error('MISSING_SIGNATURE_HEADERS');\n}\n\nconst now = Math.floor(Date.now() / 1000);\nif (Math.abs(now - Number(timestamp)) > 300) {\n  throw new Error('EXPIRED_TIMESTAMP');\n}\n\nconst rawBody = JSON.stringify(item.body);\nconst expected = 'sha256=' + crypto\n  .createHmac('sha256', secret)\n  .update(`${timestamp}.${rawBody}`)\n  .digest('hex');\n\nlet diff = signature.length ^ expected.length;\nfor (let i = 0; i < Math.min(signature.length, expected.length); i++) {\n  diff |= signature.charCodeAt(i) ^ expected.charCodeAt(i);\n}\nif (diff !== 0) {\n  throw new Error('INVALID_SIGNATURE');\n}\n\n// Data minimization: forward only fields needed for notification\nconst b = item.body;\nreturn [{\n  json: {\n    eventType: b.eventType,\n    status: b.status,\n    toolName: b.toolName,\n    recipientName: b.recipientName,\n    recipientEmail: b.recipientEmail,\n    actorName: b.actorName,\n    startDate: b.startDate,\n    endDate: b.endDate,\n  }\n}];"
+            },
+            "id": "req-verify-2",
+            "name": "Verify HMAC & Minimize Fields",
+            "type": "n8n-nodes-base.code",
+            "typeVersion": 2,
+            "position": [460, 300]
+        },
+        {
+            "parameters": {
+                "jsCode": "const d = $input.first().json;\nconst message = `[LendLoop] Hi ${d.recipientName}, update on \"${d.toolName}\": status is ${d.status} (by ${d.actorName}, ${d.startDate} to ${d.endDate}).`;\nconsole.log('[LendLoop Notification]', JSON.stringify({ to: d.recipientEmail, message }));\nreturn [{ json: { ok: true, to: d.recipientEmail, message } }];"
+            },
+            "id": "req-notify-3",
+            "name": "Send / Log Notification",
+            "type": "n8n-nodes-base.code",
+            "typeVersion": 2,
+            "position": [700, 300]
+        },
+        {
+            "parameters": {
+                "respondWith": "json",
+                "responseBody": "={{ { \"ok\": true } }}",
+                "options": {}
+            },
+            "id": "req-respond-4",
+            "name": "Respond to Webhook",
+            "type": "n8n-nodes-base.respondToWebhook",
+            "typeVersion": 1.1,
+            "position": [940, 300]
+        }
+    ],
+    "connections": {
+        "Webhook": {
+            "main": [
+                [
+                    {
+                        "node": "Verify HMAC & Minimize Fields",
+                        "type": "main",
+                        "index": 0
+                    }
+                ]
+            ]
+        },
+        "Verify HMAC & Minimize Fields": {
+            "main": [
+                [
+                    {
+                        "node": "Send / Log Notification",
+                        "type": "main",
+                        "index": 0
+                    }
+                ]
+            ]
+        },
+        "Send / Log Notification": {
+            "main": [
+                [
+                    {
+                        "node": "Respond to Webhook",
+                        "type": "main",
+                        "index": 0
+                    }
+                ]
+            ]
+        }
+    },
+    "settings": {
+        "executionOrder": "v1",
+        "errorWorkflow": "LendLoop - Error Handler"
+    },
+    "active": true
+}
